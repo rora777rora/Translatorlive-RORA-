@@ -8,6 +8,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Descargar whisper.cpp
+        run: git clone --depth 1 --branch v1.7.4 https://github.com/ggml-org/whisper.cpp app/src/main/cpp/whisper.cpp
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
