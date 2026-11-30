@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="360dp"
+    android:height="640dp"
+    android:viewportWidth="360"
+    android:viewportHeight="640">
+
+    <!-- Cielo -->
+    <path android:pathData="M0,0h360v640h-360z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="0"
+                android:startY="0"
+                android:endX="0"
+                android:endY="330">
+                <item android:offset="0" android:color="#FF81D4FA" />
+                <item android:offset="1" android:color="#FFE1F5FE" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Sol -->
+    <path
+        android:fillColor="#55FFF59D"
+        android:pathData="M268,60 a32,32 0 1,0 64,0 a32,32 0 1,0 -64,0z" />
+    <path
+        android:fillColor="#FFFFE082"
+        android:pathData="M278,60 a22,22 0 1,0 44,0 a22,22 0 1,0 -44,0z" />
+
+    <!-- Nubes -->
+    <path
+        android:fillColor="#CCFFFFFF"
+        android:pathData="M26,100 a14,14 0 1,0 28,0 a14,14 0 1,0 -28,0z M44,92 a18,18 0 1,0 36,0 a18,18 0 1,0 -36,0z M66,100 a14,14 0 1,0 28,0 a14,14 0 1,0 -28,0z" />
+    <path
+        android:fillColor="#B3FFFFFF"
+        android:pathData="M278,132 a12,12 0 1,0 24,0 a12,12 0 1,0 -24,0z M290,124 a16,16 0 1,0 32,0 a16,16 0 1,0 -32,0z M310,132 a12,12 0 1,0 24,0 a12,12 0 1,0 -24,0z" />
+
+    <!-- Colina de atras -->
+    <path
+        android:fillColor="#FF9CCC65"
+        android:pathData="M0,300 C70,270 140,290 210,275 C280,262 330,285 360,272 L360,640 L0,640z" />
+
+    <!-- Torre de Babel: pisos -->
+    <path android:fillColor="#FFD9A767" android:pathData="M105,266 h150 v34 h-150z" />
+    <path android:fillColor="#FFE0B374" android:pathData="M117,232 h126 v34 h-126z" />
+    <path android:fillColor="#FFE7BF82" android:pathData="M129,198 h102 v34 h-102z" />
+    <path android:fillColor="#FFEDCB92" android:pathData="M141,164 h78 v34 h-78z" />
+    <path android:fillColor="#FFF2D6A2" android:pathData="M153,130 h54 v34 h-54z" />
+
+    <!-- Sombras laterales -->
+    <path android:fillColor="#26000000" android:pathData="M225,266 h30 v34 h-30z" />
+    <path android:fillColor="#26000000" android:pathData="M217,232 h26 v34 h-26z" />
+    <path android:fillColor="#26000000" android:pathData="M211,198 h20 v34 h-20z" />
+    <path android:fillColor="#26000000" android:pathData="M203,164 h16 v34 h-16z" />
+    <path android:fillColor="#26000000" android:pathData="M195,130 h12 v34 h-12z" />
+
+    <!-- Cornisas -->
+    <path android:fillColor="#FFF6D8A0" android:pathData="M101,262 h158 v6 h-158z" />
+    <path android:fillColor="#FFF6D8A0" android:pathData="M113,228 h134 v6 h-134z" />
+    <path android:fillColor="#FFF6D8A0" android:pathData="M125,194 h110 v6 h-110z" />
+    <path android:fillColor="#FFF6D8A0" android:pathData="M137,160 h86 v6 h-86z" />
+    <path android:fillColor="#FFF6D8A0" android:pathData="M149,126 h58 v6 h-58z" />
+
+    <!-- Arcos -->
+    <path
+        android:fillColor="#FF8A5A2B"
+        android:pathData="M120,300 v-20 a7,7 0 0 1 14,0 v20z M173,300 v-20 a7,7 0 0 1 14,0 v20z M226,300 v-20 a7,7 0 0 1 14,0 v20z" />
+    <path
+        android:fillColor="#FF8A5A2B"
+        android:pathData="M135,266 v-16 a6,6 0 0 1 12,0 v16z M174,266 v-16 a6,6 0 0 1 12,0 v16z M213,266 v-16 a6,6 0 0 1 12,0 v16z" />
+    <path
+        android:fillColor="#FF8A5A2B"
+        android:pathData="M147,232 v-14 a5,5 0 0 1 10,0 v14z M175,232 v-14 a5,5 0 0 1 10,0 v14z M203,232 v-14 a5,5 0 0 1 10,0 v14z" />
+    <path
+        android:fillColor="#FF8A5A2B"
+        android:pathData="M160,198 v-12 a5,5 0 0 1 10,0 v12z M190,198 v-12 a5,5 0 0 1 10,0 v12z" />
+    <path
+        android:fillColor="#FF8A5A2B"
+        android:pathData="M176,164 v-12 a4,4 0 0 1 8,0 v12z" />
+
+    <!-- Techo y bandera -->
+    <path android:fillColor="#FFC62828" android:pathData="M153,130 L180,102 L207,130z" />
+    <path
+        android:pathData="M180,102 L180,84"
+        android:strokeColor="#FF5D4037"
+        android:strokeWidth="2" />
+    <path android:fillColor="#FFE53935" android:pathData="M180,84 L202,91 L180,98z" />
+
+    <!-- Colina del medio -->
+    <path
+        android:fillColor="#FF7CB342"
+        android:pathData="M0,335 C90,305 200,330 360,300 L360,640 L0,640z" />
+
+    <!-- Colina del frente -->
+    <path
+        android:fillColor="#FF558B2F"
+        android:pathData="M0,400 C120,370 240,395 360,365 L360,640 L0,640z" />
+
+    <!-- Camino -->
+    <path
+        android:fillColor="#FFE8CC94"
+        android:pathData="M170,310 C150,360 200,400 150,640 L232,640 C262,400 215,360 190,310z" />
+
+    <!-- Arboles -->
+    <path android:fillColor="#FF6D4C41" android:pathData="M48,290 h6 v18 h-6z" />
+    <path
+        android:fillColor="#FF2E7D32"
+        android:pathData="M36,278 a15,15 0 1,0 30,0 a15,15 0 1,0 -30,0z" />
+    <path android:fillColor="#FF6D4C41" android:pathData="M307,288 h6 v20 h-6z" />
+    <path
+        android:fillColor="#FF2E7D32"
+        android:pathData="M294,276 a16,16 0 1,0 32,0 a16,16 0 1,0 -32,0z" />
+</vector>
