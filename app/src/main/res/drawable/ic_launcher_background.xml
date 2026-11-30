@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Cielo -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="0"
+                android:startY="0"
+                android:endX="0"
+                android:endY="80">
+                <item android:offset="0" android:color="#FF4FC3F7" />
+                <item android:offset="1" android:color="#FFE1F5FE" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Colinas verdes -->
+    <path
+        android:fillColor="#FF81C784"
+        android:pathData="M0,78 C30,68 70,72 108,64 V108 H0z" />
+    <path
+        android:fillColor="#FF4CAF50"
+        android:pathData="M0,90 C35,82 75,88 108,80 V108 H0z" />
+</vector>
