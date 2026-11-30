@@ -15,8 +15,10 @@
     </queries>
 
     <application
-        android:label="Traductor de audio"
-        android:theme="@android:style/Theme.Material.Light.DarkActionBar">
+        android:label="Babelx"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
         <activity
             android:name=".MainActivity"
