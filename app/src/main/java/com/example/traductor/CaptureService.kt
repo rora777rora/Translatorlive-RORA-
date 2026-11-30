@@ -20,8 +20,10 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.speech.tts.TextToSpeech
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
 import com.google.android.gms.tasks.Tasks
@@ -49,8 +51,10 @@ class CaptureService : Service() {
     }
 
     private val main = Handler(Looper.getMainLooper())
+    private val wm by lazy { getSystemService(WindowManager::class.java) }
     private var projection: MediaProjection? = null
     private var overlay: TextView? = null
+    private var lp: WindowManager.LayoutParams? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var speak = false
@@ -60,7 +64,11 @@ class CaptureService : Service() {
     private val translators = HashMap<String, Translator>()
     private val queue = LinkedBlockingQueue<FloatArray>()
     @Volatile private var running = false
-    private val lines = ArrayDeque<String>()
+
+    private val hideRunnable = Runnable {
+        overlay?.visibility = View.INVISIBLE
+        setTouchable(false)
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -97,13 +105,13 @@ class CaptureService : Service() {
     private fun buildNotification(): Notification {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL, "Traductor", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(CHANNEL, "Babelx", NotificationManager.IMPORTANCE_LOW)
         )
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
         )
         return Notification.Builder(this, CHANNEL)
-            .setContentTitle("Traductor activo")
+            .setContentTitle("Babelx activo")
             .setContentText("Toca para abrir y detener")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(open)
@@ -123,7 +131,7 @@ class CaptureService : Service() {
                 ttsReady = r != null &&
                     r != TextToSpeech.LANG_MISSING_DATA &&
                     r != TextToSpeech.LANG_NOT_SUPPORTED
-                if (!ttsReady) show("No hay voz instalada para ese idioma (ajustes de Android > texto a voz)")
+                if (!ttsReady) show("No hay voz instalada para ese idioma (ajustes de Android > texto a voz)", 8000)
             }
         }
     }
@@ -140,7 +148,7 @@ class CaptureService : Service() {
             show("Cargando modelo de voz…")
             ctx = whisper.initContext(file.path)
             if (ctx == 0L) {
-                show("No se pudo cargar el modelo. Prueba con otra calidad.")
+                show("No se pudo cargar el modelo. Prueba con otra calidad.", 8000)
                 return
             }
             Thread { worker(src) }.start()
@@ -164,7 +172,7 @@ class CaptureService : Service() {
                 .setBufferSizeInBytes(minBuf * 4)
                 .build()
             rec.startRecording()
-            render()
+            show("Escuchando… reproduce el video", 5000)
 
             val shorts = ShortArray(2048)
             val frame = FloatArray(2048)
@@ -209,7 +217,7 @@ class CaptureService : Service() {
                 }
             }
         } catch (e: Exception) {
-            show("Error: ${e.message}")
+            show("Error: ${e.message}", 8000)
         } finally {
             try { rec?.stop() } catch (_: Exception) {}
             rec?.release()
@@ -222,20 +230,17 @@ class CaptureService : Service() {
             while (running) {
                 val audio = queue.poll(500, TimeUnit.MILLISECONDS) ?: continue
                 try {
-                    render("⏳ Procesando…")
                     val s = String(whisper.transcribe(ctx, audio, src, threads), Charsets.UTF_8)
                     val tab = s.indexOf('\t')
                     val text = if (tab >= 0) s.substring(tab + 1).trim() else ""
-                    if (tab < 0 || isNoise(text)) { render(); continue }
+                    if (tab < 0 || isNoise(text)) continue
                     val detected = s.substring(0, tab)
                     val out = translate(text, detected)
                     val prefix = if (src == "auto") "(" + Languages.name(detected) + ") " else ""
-                    lines.addLast(prefix + out)
-                    while (lines.size > 3) lines.removeFirst()
-                    render()
+                    showTranslation(prefix + out)
                     if (speak) speak(out)
                 } catch (e: Exception) {
-                    show("Error: ${e.message}")
+                    show("Error: ${e.message}", 8000)
                 }
             }
         } finally {
@@ -304,29 +309,48 @@ class CaptureService : Service() {
         return f
     }
 
-    private fun render(extra: String = "") {
-        val all = lines.toMutableList()
-        if (extra.isNotEmpty()) all.add(extra)
-        if (all.isEmpty()) all.add("Escuchando… reproduce el video")
-        show(all.joinToString("\n"))
+    private fun showTranslation(text: String) {
+        val ms = (3500L + text.length * 70L).coerceIn(4000L, 12000L)
+        show(text, ms)
     }
 
-    private fun show(text: String) { main.post { overlay?.text = text } }
+    private fun show(text: String, hideAfterMs: Long = 0L) {
+        main.post {
+            val tv = overlay ?: return@post
+            main.removeCallbacks(hideRunnable)
+            tv.text = text
+            tv.visibility = View.VISIBLE
+            setTouchable(true)
+            if (hideAfterMs > 0) main.postDelayed(hideRunnable, hideAfterMs)
+        }
+    }
+
+    private fun setTouchable(on: Boolean) {
+        val p = lp ?: return
+        val v = overlay ?: return
+        p.flags = if (on) {
+            p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        } else {
+            p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
+        try { wm.updateViewLayout(v, p) } catch (_: Exception) {}
+    }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun showOverlay(initial: String) {
-        val wm = getSystemService(WindowManager::class.java)
         val tv = TextView(this).apply {
             text = initial
             textSize = 18f
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.argb(190, 0, 0, 0))
             setPadding(28, 20, 28, 20)
+            ellipsize = TextUtils.TruncateAt.END
         }
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
+        tv.maxLines = ((screenH / 4 - 40) / tv.lineHeight).coerceAtLeast(1)
         val width = (screenW * 0.92f).toInt()
-        val lp = WindowManager.LayoutParams(
+        val params = WindowManager.LayoutParams(
             width,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -344,29 +368,31 @@ class CaptureService : Service() {
         tv.setOnTouchListener { _, e ->
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    startX = lp.x
-                    startY = lp.y
+                    startX = params.x
+                    startY = params.y
                     touchX = e.rawX
                     touchY = e.rawY
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    lp.x = startX + (e.rawX - touchX).toInt()
-                    lp.y = startY + (e.rawY - touchY).toInt()
-                    wm.updateViewLayout(tv, lp)
+                    params.x = startX + (e.rawX - touchX).toInt()
+                    params.y = startY + (e.rawY - touchY).toInt()
+                    wm.updateViewLayout(tv, params)
                 }
             }
             true
         }
-        wm.addView(tv, lp)
+        wm.addView(tv, params)
         overlay = tv
+        lp = params
     }
 
     override fun onDestroy() {
         running = false
+        main.removeCallbacks(hideRunnable)
         tts?.stop()
         tts?.shutdown()
         try { projection?.stop() } catch (_: Exception) {}
-        overlay?.let { getSystemService(WindowManager::class.java).removeView(it) }
+        overlay?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         super.onDestroy()
     }
 }
