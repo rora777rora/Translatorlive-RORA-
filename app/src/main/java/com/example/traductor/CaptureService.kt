@@ -23,7 +23,6 @@ import android.speech.tts.TextToSpeech
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
-import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
 import com.google.android.gms.tasks.Tasks
@@ -54,7 +53,6 @@ class CaptureService : Service() {
     private val wm by lazy { getSystemService(WindowManager::class.java) }
     private var projection: MediaProjection? = null
     private var overlay: TextView? = null
-    private var lp: WindowManager.LayoutParams? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var speak = false
@@ -64,11 +62,6 @@ class CaptureService : Service() {
     private val translators = HashMap<String, Translator>()
     private val queue = LinkedBlockingQueue<FloatArray>()
     @Volatile private var running = false
-
-    private val hideRunnable = Runnable {
-        overlay?.visibility = View.INVISIBLE
-        setTouchable(false)
-    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -131,7 +124,7 @@ class CaptureService : Service() {
                 ttsReady = r != null &&
                     r != TextToSpeech.LANG_MISSING_DATA &&
                     r != TextToSpeech.LANG_NOT_SUPPORTED
-                if (!ttsReady) show("No hay voz instalada para ese idioma (ajustes de Android > texto a voz)", 8000)
+                if (!ttsReady) show("No hay voz instalada para ese idioma (ajustes de Android > texto a voz)")
             }
         }
     }
@@ -148,7 +141,7 @@ class CaptureService : Service() {
             show("Cargando modelo de voz…")
             ctx = whisper.initContext(file.path)
             if (ctx == 0L) {
-                show("No se pudo cargar el modelo. Prueba con otra calidad.", 8000)
+                show("No se pudo cargar el modelo. Prueba con otra calidad.")
                 return
             }
             Thread { worker(src) }.start()
@@ -172,7 +165,7 @@ class CaptureService : Service() {
                 .setBufferSizeInBytes(minBuf * 4)
                 .build()
             rec.startRecording()
-            show("Escuchando… reproduce el video", 5000)
+            show("Escuchando… reproduce el video")
 
             val shorts = ShortArray(2048)
             val frame = FloatArray(2048)
@@ -217,7 +210,7 @@ class CaptureService : Service() {
                 }
             }
         } catch (e: Exception) {
-            show("Error: ${e.message}", 8000)
+            show("Error: ${e.message}")
         } finally {
             try { rec?.stop() } catch (_: Exception) {}
             rec?.release()
@@ -237,10 +230,10 @@ class CaptureService : Service() {
                     val detected = s.substring(0, tab)
                     val out = translate(text, detected)
                     val prefix = if (src == "auto") "(" + Languages.name(detected) + ") " else ""
-                    showTranslation(prefix + out)
+                    show(prefix + out)
                     if (speak) speak(out)
                 } catch (e: Exception) {
-                    show("Error: ${e.message}", 8000)
+                    show("Error: ${e.message}")
                 }
             }
         } finally {
@@ -309,31 +302,8 @@ class CaptureService : Service() {
         return f
     }
 
-    private fun showTranslation(text: String) {
-        val ms = (3500L + text.length * 70L).coerceIn(4000L, 12000L)
-        show(text, ms)
-    }
-
-    private fun show(text: String, hideAfterMs: Long = 0L) {
-        main.post {
-            val tv = overlay ?: return@post
-            main.removeCallbacks(hideRunnable)
-            tv.text = text
-            tv.visibility = View.VISIBLE
-            setTouchable(true)
-            if (hideAfterMs > 0) main.postDelayed(hideRunnable, hideAfterMs)
-        }
-    }
-
-    private fun setTouchable(on: Boolean) {
-        val p = lp ?: return
-        val v = overlay ?: return
-        p.flags = if (on) {
-            p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-        } else {
-            p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        }
-        try { wm.updateViewLayout(v, p) } catch (_: Exception) {}
+    private fun show(text: String) {
+        main.post { overlay?.text = text }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -383,12 +353,10 @@ class CaptureService : Service() {
         }
         wm.addView(tv, params)
         overlay = tv
-        lp = params
     }
 
     override fun onDestroy() {
         running = false
-        main.removeCallbacks(hideRunnable)
         tts?.stop()
         tts?.shutdown()
         try { projection?.stop() } catch (_: Exception) {}
