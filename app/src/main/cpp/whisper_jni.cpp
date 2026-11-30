@@ -27,9 +27,10 @@ Java_com_example_traductor_Whisper_transcribe(JNIEnv *env, jobject, jlong ptr,
     jsize n = env->GetArrayLength(audio);
     const char *l = env->GetStringUTFChars(lang, nullptr);
 
-    whisper_full_params p = whisper_full_default_params(WHISPER_SAMPLING_BEAM_SEARCH);
-    p.beam_search.beam_size = 5;
-    p.n_threads = threads;
+    whisper_full_params p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+    p.greedy.best_of = 1;
+    p.temperature_inc = 0.0f;
+    p.n_threads = threads > 4 ? 4 : threads;
     p.language = l;
     p.translate = false;
     p.no_context = true;
