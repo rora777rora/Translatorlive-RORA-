@@ -19,7 +19,9 @@ import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.speech.tts.TextToSpeech
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.TextView
 import com.google.android.gms.tasks.Tasks
@@ -28,34 +30,37 @@ import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
-import org.json.JSONObject
-import org.vosk.Model
-import org.vosk.Recognizer
 import java.io.File
+import java.net.HttpURLConnection
 import java.net.URL
-import java.util.zip.ZipInputStream
+import java.util.Locale
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 
 class CaptureService : Service() {
 
     companion object {
         private const val CHANNEL = "traductor"
         private const val RATE = 16000
-        private val MODELS = mapOf(
-            "ru" to "vosk-model-small-ru-0.22",
-            "uk" to "vosk-model-small-uk-v3-small",
-            "zh" to "vosk-model-small-cn-0.22",
-            "ja" to "vosk-model-small-ja-0.22"
-        )
+        private const val MAX_SAMPLES = RATE * 15
+        private const val MIN_SAMPLES = RATE / 2
+        private const val SILENCE_FRAMES = 5
+        private const val SPEECH_RMS = 0.012
     }
 
     private val main = Handler(Looper.getMainLooper())
     private var projection: MediaProjection? = null
-    private var recorder: AudioRecord? = null
-    private var translator: Translator? = null
     private var overlay: TextView? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var speak = false
+    private var dst = "en"
+    private val whisper = Whisper()
+    @Volatile private var ctx = 0L
+    private val translators = HashMap<String, Translator>()
+    private val queue = LinkedBlockingQueue<FloatArray>()
     @Volatile private var running = false
     private val lines = ArrayDeque<String>()
-    private var partial = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -66,15 +71,16 @@ class CaptureService : Service() {
         @Suppress("DEPRECATION")
         val data = intent?.getParcelableExtra<Intent>("data")
         val code = intent?.getIntExtra("code", 0) ?: 0
-        val lang = intent?.getStringExtra("lang") ?: "ru"
+        val src = intent?.getStringExtra("src") ?: "auto"
+        dst = intent?.getStringExtra("dst") ?: "en"
+        val modelIdx = intent?.getIntExtra("model", 1) ?: 1
+        speak = intent?.getBooleanExtra("tts", false) ?: false
         if (data == null) { stopSelf(); return START_NOT_STICKY }
 
-        // En Android 14 hay que llamar a startForeground ANTES de obtener la proyección.
         startForeground(1, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
 
         val mpm = getSystemService(MediaProjectionManager::class.java)
         val proj = mpm.getMediaProjection(code, data)
-        // Android 14 exige registrar un callback antes de capturar.
         proj.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() { stopSelf() }
         }, main)
@@ -82,7 +88,9 @@ class CaptureService : Service() {
 
         running = true
         showOverlay("Preparando…")
-        Thread { work(lang) }.start()
+        if (speak) initTts()
+        val model = Models.all[modelIdx.coerceIn(0, Models.all.lastIndex)]
+        Thread { runPipeline(src, model) }.start()
         return START_NOT_STICKY
     }
 
@@ -102,21 +110,40 @@ class CaptureService : Service() {
             .build()
     }
 
-    @SuppressLint("MissingPermission")
-    private fun work(lang: String) {
-        try {
-            show("Descargando modelo de voz (solo la primera vez)…")
-            val model = Model(ensureModel(lang))
-            val recognizer = Recognizer(model, RATE.toFloat())
+    private fun initTts() {
+        tts = TextToSpeech(this) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                tts?.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                val r = tts?.setLanguage(Locale.forLanguageTag(dst))
+                ttsReady = r != null &&
+                    r != TextToSpeech.LANG_MISSING_DATA &&
+                    r != TextToSpeech.LANG_NOT_SUPPORTED
+                if (!ttsReady) show("No hay voz instalada para ese idioma (ajustes de Android > texto a voz)")
+            }
+        }
+    }
 
-            show("Descargando traductor (solo la primera vez)…")
-            val opts = TranslatorOptions.Builder()
-                .setSourceLanguage(mlLang(lang))
-                .setTargetLanguage(TranslateLanguage.ENGLISH)
-                .build()
-            val tr = Translation.getClient(opts)
-            translator = tr
-            Tasks.await(tr.downloadModelIfNeeded(DownloadConditions.Builder().build()))
+    private fun speak(text: String) {
+        if (ttsReady) tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "t" + System.nanoTime())
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun runPipeline(src: String, model: ModelOption) {
+        var rec: AudioRecord? = null
+        try {
+            val file = ensureModel(model) ?: return
+            show("Cargando modelo de voz…")
+            ctx = whisper.initContext(file.path)
+            if (ctx == 0L) {
+                show("No se pudo cargar el modelo. Prueba con otra calidad.")
+                return
+            }
+            Thread { worker(src) }.start()
 
             val config = AudioPlaybackCaptureConfiguration.Builder(projection!!)
                 .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
@@ -131,104 +158,213 @@ class CaptureService : Service() {
             val minBuf = AudioRecord.getMinBufferSize(
                 RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
             )
-            val rec = AudioRecord.Builder()
+            rec = AudioRecord.Builder()
                 .setAudioFormat(format)
                 .setAudioPlaybackCaptureConfig(config)
                 .setBufferSizeInBytes(minBuf * 4)
                 .build()
-            recorder = rec
             rec.startRecording()
-            show("Escuchando… reproduce el video")
+            render()
 
-            val buf = ByteArray(4096)
+            val shorts = ShortArray(2048)
+            val frame = FloatArray(2048)
+            var prev = FloatArray(0)
+            val acc = FloatArray(MAX_SAMPLES + 4096)
+            var count = 0
+            var silent = 0
+            var speech = false
             while (running) {
-                val n = rec.read(buf, 0, buf.size)
+                val n = rec.read(shorts, 0, shorts.size)
                 if (n <= 0) continue
-                if (recognizer.acceptWaveForm(buf, n)) {
-                    val text = clean(JSONObject(recognizer.result).optString("text"), lang)
-                    partial = ""
-                    if (text.isNotBlank()) {
-                        val en = try { Tasks.await(tr.translate(text)) } catch (e: Exception) { "(error de traducción)" }
-                        lines.addLast(en)
-                        while (lines.size > 3) lines.removeFirst()
-                    }
-                } else {
-                    partial = clean(JSONObject(recognizer.partialResult).optString("partial"), lang)
+                var sum = 0.0
+                for (i in 0 until n) {
+                    val f = shorts[i] / 32768f
+                    frame[i] = f
+                    sum += (f * f).toDouble()
                 }
-                render()
+                val loud = Math.sqrt(sum / n) > SPEECH_RMS
+                if (loud) {
+                    if (!speech) {
+                        speech = true
+                        System.arraycopy(prev, 0, acc, count, prev.size)
+                        count += prev.size
+                    }
+                    silent = 0
+                } else if (speech) {
+                    silent++
+                }
+                if (speech) {
+                    System.arraycopy(frame, 0, acc, count, n)
+                    count += n
+                }
+                prev = frame.copyOf(n)
+                if (speech && (silent >= SILENCE_FRAMES || count >= MAX_SAMPLES)) {
+                    if (count >= MIN_SAMPLES) {
+                        while (queue.size >= 3) queue.poll()
+                        queue.put(acc.copyOf(count))
+                    }
+                    count = 0
+                    speech = false
+                    silent = 0
+                }
             }
-            recognizer.close()
-            model.close()
         } catch (e: Exception) {
             show("Error: ${e.message}")
+        } finally {
+            try { rec?.stop() } catch (_: Exception) {}
+            rec?.release()
         }
     }
 
-    private fun clean(s: String, lang: String) =
-        if (lang == "zh" || lang == "ja") s.replace(" ", "") else s
-
-    private fun mlLang(lang: String) = when (lang) {
-        "ru" -> TranslateLanguage.RUSSIAN
-        "uk" -> TranslateLanguage.UKRAINIAN
-        "zh" -> TranslateLanguage.CHINESE
-        else -> TranslateLanguage.JAPANESE
+    private fun worker(src: String) {
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+        try {
+            while (running) {
+                val audio = queue.poll(500, TimeUnit.MILLISECONDS) ?: continue
+                try {
+                    render("⏳ Procesando…")
+                    val s = String(whisper.transcribe(ctx, audio, src, threads), Charsets.UTF_8)
+                    val tab = s.indexOf('\t')
+                    val text = if (tab >= 0) s.substring(tab + 1).trim() else ""
+                    if (tab < 0 || isNoise(text)) { render(); continue }
+                    val detected = s.substring(0, tab)
+                    val out = translate(text, detected)
+                    val prefix = if (src == "auto") "(" + Languages.name(detected) + ") " else ""
+                    lines.addLast(prefix + out)
+                    while (lines.size > 3) lines.removeFirst()
+                    render()
+                    if (speak) speak(out)
+                } catch (e: Exception) {
+                    show("Error: ${e.message}")
+                }
+            }
+        } finally {
+            whisper.freeContext(ctx)
+            ctx = 0L
+            translators.values.forEach { try { it.close() } catch (_: Exception) {} }
+        }
     }
 
-    private fun ensureModel(lang: String): String {
-        val name = MODELS.getValue(lang)
-        val base = File(filesDir, "models").apply { mkdirs() }
-        val dir = File(base, name)
-        val ok = File(dir, ".ok")
-        if (ok.exists()) return dir.path
-        dir.deleteRecursively()
-        ZipInputStream(URL("https://alphacephei.com/vosk/models/$name.zip").openStream()).use { zip ->
-            var e = zip.nextEntry
-            while (e != null) {
-                val out = File(base, e.name)
-                if (!out.canonicalPath.startsWith(base.canonicalPath)) throw SecurityException("zip")
-                if (e.isDirectory) out.mkdirs() else {
-                    out.parentFile?.mkdirs()
-                    out.outputStream().use { zip.copyTo(it) }
+    private fun isNoise(t: String): Boolean =
+        t.isBlank() ||
+            (t.startsWith("[") && t.endsWith("]")) ||
+            (t.startsWith("(") && t.endsWith(")")) ||
+            t.none { it.isLetterOrDigit() }
+
+    private fun translate(text: String, detected: String): String {
+        if (detected == dst) return text
+        val from = TranslateLanguage.fromLanguageTag(detected) ?: return "[$detected] $text"
+        val key = "$from>$dst"
+        val first = !translators.containsKey(key)
+        val tr = translators.getOrPut(key) {
+            Translation.getClient(
+                TranslatorOptions.Builder()
+                    .setSourceLanguage(from)
+                    .setTargetLanguage(dst)
+                    .build()
+            )
+        }
+        if (first) show("Descargando traductor $from → $dst…")
+        Tasks.await(tr.downloadModelIfNeeded(DownloadConditions.Builder().build()))
+        return Tasks.await(tr.translate(text))
+    }
+
+    private fun ensureModel(m: ModelOption): File? {
+        val dir = File(filesDir, "whisper").apply { mkdirs() }
+        val f = File(dir, m.file)
+        if (f.exists()) return f
+        val part = File(dir, m.file + ".part")
+        val conn = URL(m.url).openConnection() as HttpURLConnection
+        conn.connectTimeout = 20000
+        conn.readTimeout = 30000
+        conn.instanceFollowRedirects = true
+        val total = conn.contentLengthLong
+        var done = 0L
+        var lastPct = -1
+        conn.inputStream.use { input ->
+            part.outputStream().use { out ->
+                val b = ByteArray(65536)
+                while (running) {
+                    val r = input.read(b)
+                    if (r < 0) break
+                    out.write(b, 0, r)
+                    done += r
+                    if (total > 0) {
+                        val pct = (done * 100 / total).toInt()
+                        if (pct != lastPct) {
+                            lastPct = pct
+                            show("Descargando modelo de voz… $pct %")
+                        }
+                    }
                 }
-                e = zip.nextEntry
             }
         }
-        ok.createNewFile()
-        return dir.path
+        if (!running) { part.delete(); return null }
+        part.renameTo(f)
+        return f
     }
 
-    private fun render() {
-        val shown = lines.joinToString("\n") +
-            if (partial.isNotBlank()) "\n… $partial" else ""
-        show(shown)
+    private fun render(extra: String = "") {
+        val all = lines.toMutableList()
+        if (extra.isNotEmpty()) all.add(extra)
+        if (all.isEmpty()) all.add("Escuchando… reproduce el video")
+        show(all.joinToString("\n"))
     }
 
     private fun show(text: String) { main.post { overlay?.text = text } }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun showOverlay(initial: String) {
+        val wm = getSystemService(WindowManager::class.java)
         val tv = TextView(this).apply {
             text = initial
             textSize = 18f
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.argb(170, 0, 0, 0))
-            setPadding(24, 16, 24, 16)
+            setBackgroundColor(Color.argb(190, 0, 0, 0))
+            setPadding(28, 20, 28, 20)
         }
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+        val width = (screenW * 0.92f).toInt()
         val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
+            width,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.BOTTOM; y = 120 }
-        getSystemService(WindowManager::class.java).addView(tv, lp)
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (screenW - width) / 2
+            y = (screenH * 0.6f).toInt()
+        }
+        var startX = 0
+        var startY = 0
+        var touchX = 0f
+        var touchY = 0f
+        tv.setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = lp.x
+                    startY = lp.y
+                    touchX = e.rawX
+                    touchY = e.rawY
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    lp.x = startX + (e.rawX - touchX).toInt()
+                    lp.y = startY + (e.rawY - touchY).toInt()
+                    wm.updateViewLayout(tv, lp)
+                }
+            }
+            true
+        }
+        wm.addView(tv, lp)
         overlay = tv
     }
 
     override fun onDestroy() {
         running = false
-        try { recorder?.stop() } catch (_: Exception) {}
-        recorder?.release()
-        translator?.close()
+        tts?.stop()
+        tts?.shutdown()
         try { projection?.stop() } catch (_: Exception) {}
         overlay?.let { getSystemService(WindowManager::class.java).removeView(it) }
         super.onDestroy()
