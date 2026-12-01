@@ -100,7 +100,7 @@ class MainActivity : Activity() {
 
         card.addView(label("Calidad del reconocimiento de voz:"))
         modelSpinner = spinner(Models.all.map { it.label })
-        modelSpinner.setSelection(1)
+        modelSpinner.setSelection(0)
         card.addView(modelSpinner)
 
         ttsBox = CheckBox(this).apply {
