@@ -10,5 +10,6 @@ class Whisper {
 
     external fun initContext(path: String): Long
     external fun freeContext(ptr: Long)
+    external fun setAffinity(mask: Long): Int
     external fun transcribe(ptr: Long, audio: FloatArray, lang: String, threads: Int): ByteArray
 }
