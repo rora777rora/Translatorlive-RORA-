@@ -26,13 +26,19 @@ object Languages {
 object Models {
     private const val BASE_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"
 
-    val all = listOf(
-        ModelOption("Rápido (Base, ~140 MB)", "ggml-base.bin", BASE_URL + "ggml-base.bin"),
-        ModelOption("Equilibrado (Small, ~470 MB)", "ggml-small.bin", BASE_URL + "ggml-small.bin"),
-        ModelOption(
-            "Máxima precisión (Large turbo, ~570 MB, lento)",
-            "ggml-large-v3-turbo-q5_0.bin",
-            BASE_URL + "ggml-large-v3-turbo-q5_0.bin"
-        )
+    val auto = ModelOption("Automático (se adapta a tu teléfono)", "", "")
+    val tiny = ModelOption("Ultrarrápido (Tiny, ~75 MB)", "ggml-tiny.bin", BASE_URL + "ggml-tiny.bin")
+    val base = ModelOption("Rápido (Base, ~140 MB)", "ggml-base.bin", BASE_URL + "ggml-base.bin")
+    val small = ModelOption("Equilibrado (Small, ~470 MB)", "ggml-small.bin", BASE_URL + "ggml-small.bin")
+    val large = ModelOption(
+        "Máxima precisión (Large turbo, ~570 MB, lento)",
+        "ggml-large-v3-turbo-q5_0.bin",
+        BASE_URL + "ggml-large-v3-turbo-q5_0.bin"
     )
+
+    // Modelos que el modo automático puede usar, de menor a mayor
+    val tiers = listOf(tiny, base, small)
+
+    // Lista del selector: la posición 0 es Automático
+    val all = listOf(auto, tiny, base, small, large)
 }
