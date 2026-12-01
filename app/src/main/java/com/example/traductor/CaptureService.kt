@@ -1,6 +1,7 @@
 package com.example.traductor
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -19,6 +20,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.text.TextUtils
 import android.view.Gravity
@@ -43,14 +45,16 @@ class CaptureService : Service() {
     companion object {
         private const val CHANNEL = "traductor"
         private const val RATE = 16000
-        private const val MAX_SAMPLES = RATE * 15
+        private const val MAX_CHUNK = RATE * 12
+        private const val MIN_CHUNK = RATE * 6
         private const val MIN_SAMPLES = RATE / 2
-        private const val SILENCE_FRAMES = 5
+        private const val SILENCE_FRAMES = 4
         private const val SPEECH_RMS = 0.012
     }
 
     private val main = Handler(Looper.getMainLooper())
     private val wm by lazy { getSystemService(WindowManager::class.java) }
+    private val prefs by lazy { getSharedPreferences("babelx", MODE_PRIVATE) }
     private var projection: MediaProjection? = null
     private var overlay: TextView? = null
     private var tts: TextToSpeech? = null
@@ -59,6 +63,7 @@ class CaptureService : Service() {
     private var dst = "en"
     private val whisper = Whisper()
     @Volatile private var ctx = 0L
+    @Volatile private var maxSamples = MAX_CHUNK
     private val translators = HashMap<String, Translator>()
     private val queue = LinkedBlockingQueue<FloatArray>()
     @Volatile private var running = false
@@ -74,7 +79,7 @@ class CaptureService : Service() {
         val code = intent?.getIntExtra("code", 0) ?: 0
         val src = intent?.getStringExtra("src") ?: "auto"
         dst = intent?.getStringExtra("dst") ?: "en"
-        val modelIdx = intent?.getIntExtra("model", 1) ?: 1
+        val modelIdx = intent?.getIntExtra("model", 0) ?: 0
         speak = intent?.getBooleanExtra("tts", false) ?: false
         if (data == null) { stopSelf(); return START_NOT_STICKY }
 
@@ -90,12 +95,11 @@ class CaptureService : Service() {
         running = true
         showOverlay("Preparando…")
         if (speak) initTts()
-        val model = Models.all[modelIdx.coerceIn(0, Models.all.lastIndex)]
-        Thread { runPipeline(src, model) }.start()
+        Thread { runPipeline(src, modelIdx) }.start()
         return START_NOT_STICKY
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(text: String = "Toca para abrir y detener"): Notification {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Babelx", NotificationManager.IMPORTANCE_LOW)
@@ -105,10 +109,16 @@ class CaptureService : Service() {
         )
         return Notification.Builder(this, CHANNEL)
             .setContentTitle("Babelx activo")
-            .setContentText("Toca para abrir y detener")
+            .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(open)
             .build()
+    }
+
+    private fun updateNotification(text: String) {
+        try {
+            getSystemService(NotificationManager::class.java).notify(1, buildNotification(text))
+        } catch (_: Exception) {}
     }
 
     private fun initTts() {
@@ -133,10 +143,64 @@ class CaptureService : Service() {
         if (ttsReady) tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "t" + System.nanoTime())
     }
 
+    // ---------- Deteccion del procesador ----------
+
+    private fun cpuFreqs(): List<Long> {
+        val n = Runtime.getRuntime().availableProcessors()
+        return (0 until n).map { i ->
+            try {
+                File("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq").readText().trim().toLong()
+            } catch (e: Exception) {
+                0L
+            }
+        }
+    }
+
+    private fun bigCores(): List<Int> {
+        val f = cpuFreqs()
+        val max = f.maxOrNull() ?: 0L
+        if (max <= 0L) return emptyList()
+        return f.indices.filter { f[it] >= max * 0.85 }
+    }
+
+    private fun cpuScore(): Double {
+        val max = cpuFreqs().maxOrNull() ?: 0L
+        val big = bigCores().size
+        return if (max > 0L && big > 0) {
+            big * (max / 1_000_000.0)
+        } else {
+            Runtime.getRuntime().availableProcessors().coerceAtMost(8).toDouble()
+        }
+    }
+
+    private fun initialTier(): Int {
+        val saved = prefs.getInt("tier", -1)
+        if (saved in Models.tiers.indices) return saved
+        val score = cpuScore()
+        var t = when {
+            score >= 12.0 -> 2
+            score >= 6.0 -> 1
+            else -> 0
+        }
+        val mi = ActivityManager.MemoryInfo()
+        getSystemService(ActivityManager::class.java).getMemoryInfo(mi)
+        if (mi.totalMem < 4L * 1024 * 1024 * 1024 && t > 1) t = 1
+        return t
+    }
+
+    // ---------- Captura de audio ----------
+
     @SuppressLint("MissingPermission")
-    private fun runPipeline(src: String, model: ModelOption) {
+    private fun runPipeline(src: String, modelIdx: Int) {
         var rec: AudioRecord? = null
         try {
+            val auto = modelIdx == 0
+            val tier = if (auto) initialTier() else -1
+            val model = if (auto) {
+                Models.tiers[tier]
+            } else {
+                Models.all[modelIdx.coerceIn(1, Models.all.lastIndex)]
+            }
             val file = ensureModel(model) ?: return
             show("Cargando modelo de voz…")
             ctx = whisper.initContext(file.path)
@@ -144,7 +208,7 @@ class CaptureService : Service() {
                 show("No se pudo cargar el modelo. Prueba con otra calidad.")
                 return
             }
-            Thread { worker(src) }.start()
+            Thread { worker(src, auto, tier) }.start()
 
             val config = AudioPlaybackCaptureConfiguration.Builder(projection!!)
                 .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
@@ -170,7 +234,7 @@ class CaptureService : Service() {
             val shorts = ShortArray(2048)
             val frame = FloatArray(2048)
             var prev = FloatArray(0)
-            val acc = FloatArray(MAX_SAMPLES + 4096)
+            val acc = FloatArray(MAX_CHUNK + 8192)
             var count = 0
             var silent = 0
             var speech = false
@@ -199,7 +263,7 @@ class CaptureService : Service() {
                     count += n
                 }
                 prev = frame.copyOf(n)
-                if (speech && (silent >= SILENCE_FRAMES || count >= MAX_SAMPLES)) {
+                if (speech && (silent >= SILENCE_FRAMES || count >= maxSamples)) {
                     if (count >= MIN_SAMPLES) {
                         while (queue.size >= 3) queue.poll()
                         queue.put(acc.copyOf(count))
@@ -217,150 +281,41 @@ class CaptureService : Service() {
         }
     }
 
-    private fun worker(src: String) {
-        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+    // ---------- Reconocimiento y traduccion ----------
+
+    private fun worker(src: String, auto: Boolean, startTier: Int) {
+        var tier = startTier
+        val nCpu = Runtime.getRuntime().availableProcessors()
+        val big = bigCores()
+        val threads = if (big.size >= 2) big.size.coerceAtMost(6) else (nCpu / 2).coerceIn(2, 4)
+
+        try {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
+        } catch (_: Exception) {}
+        if (big.size in 2 until nCpu) {
+            var mask = 0L
+            for (c in big) if (c < 63) mask = mask or (1L shl c)
+            try { whisper.setAffinity(mask) } catch (_: Throwable) {}
+        }
+
+        var locked: String? = null
+        var lastDetected = ""
+        var sinceDetect = 0
+        var slow = 0
+        var chunks = 0
+
         try {
             while (running) {
                 val audio = queue.poll(500, TimeUnit.MILLISECONDS) ?: continue
                 try {
-                    val s = String(whisper.transcribe(ctx, audio, src, threads), Charsets.UTF_8)
-                    val tab = s.indexOf('\t')
-                    val text = if (tab >= 0) s.substring(tab + 1).trim() else ""
-                    if (tab < 0 || isNoise(text)) continue
-                    val detected = s.substring(0, tab)
-                    val out = translate(text, detected)
-                    val prefix = if (src == "auto") "(" + Languages.name(detected) + ") " else ""
-                    show(prefix + out)
-                    if (speak) speak(out)
-                } catch (e: Exception) {
-                    show("Error: ${e.message}")
-                }
-            }
-        } finally {
-            whisper.freeContext(ctx)
-            ctx = 0L
-            translators.values.forEach { try { it.close() } catch (_: Exception) {} }
-        }
-    }
+                    val detectNow = src == "auto" && (locked == null || sinceDetect >= 8)
+                    val useLang = if (src != "auto") src else if (detectNow) "auto" else locked!!
 
-    private fun isNoise(t: String): Boolean =
-        t.isBlank() ||
-            (t.startsWith("[") && t.endsWith("]")) ||
-            (t.startsWith("(") && t.endsWith(")")) ||
-            t.none { it.isLetterOrDigit() }
-
-    private fun translate(text: String, detected: String): String {
-        if (detected == dst) return text
-        val from = TranslateLanguage.fromLanguageTag(detected) ?: return "[$detected] $text"
-        val key = "$from>$dst"
-        val first = !translators.containsKey(key)
-        val tr = translators.getOrPut(key) {
-            Translation.getClient(
-                TranslatorOptions.Builder()
-                    .setSourceLanguage(from)
-                    .setTargetLanguage(dst)
-                    .build()
-            )
-        }
-        if (first) show("Descargando traductor $from → $dst…")
-        Tasks.await(tr.downloadModelIfNeeded(DownloadConditions.Builder().build()))
-        return Tasks.await(tr.translate(text))
-    }
-
-    private fun ensureModel(m: ModelOption): File? {
-        val dir = File(filesDir, "whisper").apply { mkdirs() }
-        val f = File(dir, m.file)
-        if (f.exists()) return f
-        val part = File(dir, m.file + ".part")
-        val conn = URL(m.url).openConnection() as HttpURLConnection
-        conn.connectTimeout = 20000
-        conn.readTimeout = 30000
-        conn.instanceFollowRedirects = true
-        val total = conn.contentLengthLong
-        var done = 0L
-        var lastPct = -1
-        conn.inputStream.use { input ->
-            part.outputStream().use { out ->
-                val b = ByteArray(65536)
-                while (running) {
-                    val r = input.read(b)
-                    if (r < 0) break
-                    out.write(b, 0, r)
-                    done += r
-                    if (total > 0) {
-                        val pct = (done * 100 / total).toInt()
-                        if (pct != lastPct) {
-                            lastPct = pct
-                            show("Descargando modelo de voz… $pct %")
-                        }
-                    }
-                }
-            }
-        }
-        if (!running) { part.delete(); return null }
-        part.renameTo(f)
-        return f
-    }
-
-    private fun show(text: String) {
-        main.post { overlay?.text = text }
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    private fun showOverlay(initial: String) {
-        val tv = TextView(this).apply {
-            text = initial
-            textSize = 18f
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.argb(190, 0, 0, 0))
-            setPadding(28, 20, 28, 20)
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        val screenW = resources.displayMetrics.widthPixels
-        val screenH = resources.displayMetrics.heightPixels
-        tv.maxLines = ((screenH / 4 - 40) / tv.lineHeight).coerceAtLeast(1)
-        val width = (screenW * 0.92f).toInt()
-        val params = WindowManager.LayoutParams(
-            width,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = (screenW - width) / 2
-            y = (screenH * 0.6f).toInt()
-        }
-        var startX = 0
-        var startY = 0
-        var touchX = 0f
-        var touchY = 0f
-        tv.setOnTouchListener { _, e ->
-            when (e.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    startX = params.x
-                    startY = params.y
-                    touchX = e.rawX
-                    touchY = e.rawY
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    params.x = startX + (e.rawX - touchX).toInt()
-                    params.y = startY + (e.rawY - touchY).toInt()
-                    wm.updateViewLayout(tv, params)
-                }
-            }
-            true
-        }
-        wm.addView(tv, params)
-        overlay = tv
-    }
-
-    override fun onDestroy() {
-        running = false
-        tts?.stop()
-        tts?.shutdown()
-        try { projection?.stop() } catch (_: Exception) {}
-        overlay?.let { try { wm.removeView(it) } catch (_: Exception) {} }
-        super.onDestroy()
-    }
-}
+                    val t0 = SystemClock.elapsedRealtime()
+                    val s = String(whisper.transcribe(ctx, audio, useLang, threads), Charsets.UTF_8)
+                    val dt = SystemClock.elapsedRealtime() - t0
+                    val sec = audio.size / RATE.toDouble()
+                    chunks++
+                    updateNotification(
+                        String.format(Locale.US, "Último fragmento: %.1f s · %d hilos", dt / 1000.0, threads)
+                    )
